@@ -621,7 +621,7 @@ $('maxMmdTools').onclick=async()=>{
   const b=$('maxMmdTools');b.disabled=true;$('maxMmdState').textContent='Blender 확인 중… (최대 몇 분 걸릴 수 있습니다)';
   try{const r=await window.aplay.call('mmdTools');
    if(!r.ok){$('maxMmdState').textContent=r.error;return;}const v=r.value;if(v.config)renderMaxConfig(v.config);
-   $('maxMmdState').textContent=v.ok?(v.installed?'MMD Tools '+v.installed+' 설치 완료 · ':'사용 가능 · ')+'Blender '+v.version+' ('+v.path+')':v.skipped||v.canceled?'설치하지 않음 · '+v.info:v.info;
+   $('maxMmdState').textContent=v.ok?(v.installed?'MMD Tools '+v.installed+' 설치 완료 · ':'사용 가능 · ')+(v.version?'Blender '+v.version:'Blender')+' ('+v.path+')':v.failed?'설치 실패 · '+v.info:v.skipped||v.canceled?'설치하지 않음 · '+v.info:v.info;
   }finally{b.disabled=false;}
 };
 $('maxReinstall').onclick=async()=>{

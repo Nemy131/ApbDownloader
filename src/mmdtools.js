@@ -79,7 +79,9 @@ function parseProbe(text) {
   if (t.length < 3) return null;
   return { ok: t[0] === 'OK', version: t[1], info: t.slice(2).join('\t') };
 }
-const missingTools = r => !!r && !r.ok && /mmd_tools/i.test(r.info);
+// pmx_to_fbx.py --probe reports two different MMD Tools failures: not installed at all, or installed but could not be enabled.
+const missingTools = r => !!r && !r.ok && /설치되어 있지 않음/.test(String(r.info || ''));
+const brokenTools = r => !!r && !r.ok && /활성화 시도/.test(String(r.info || ''));
 
 async function probe(exe, { runner = run } = {}) {
   const tmp = path.join(os.tmpdir(), 'ApbDownloader-mmd-probe-' + process.pid + '-' + Date.now() + '.txt');
@@ -115,6 +117,7 @@ async function findRelease(blenderVersion, { fetcher = fetch } = {}) {
 async function download(release, dir, { fetcher = fetch } = {}) {
   const res = await fetcher(release.url);
   if (!res.ok) throw new Error('MMD Tools를 받지 못했습니다 (HTTP ' + res.status + ').');
+  if (Number(res.headers?.get?.('content-length')) > MAX_ARCHIVE) { try { await res.body?.cancel?.(); } catch {} throw new Error('받은 MMD Tools 파일 크기가 맞지 않습니다.'); }
   const buf = Buffer.from(await res.arrayBuffer());
   if (!buf.length || buf.length > MAX_ARCHIVE || (release.size && buf.length !== release.size)) throw new Error('받은 MMD Tools 파일 크기가 맞지 않습니다.');
   if (crypto.createHash('sha256').update(buf).digest('hex') !== release.sha256) throw new Error('받은 MMD Tools 파일의 SHA-256이 맞지 않습니다.');
@@ -147,4 +150,4 @@ async function install(exe, { runner = run, fetcher = fetch, log = () => {}, ver
   return { ok: true, already: false, installed: release.version, ...after };
 }
 
-module.exports = { PROBE_SCRIPT, PAGE, parseVersion, supported, candidates, registryDirs, parseProbe, missingTools, probe, pickRelease, findRelease, download, installArgs, install };
+module.exports = { PROBE_SCRIPT, PAGE, parseVersion, supported, candidates, registryDirs, parseProbe, missingTools, brokenTools, probe, pickRelease, findRelease, download, installArgs, install };

@@ -231,7 +231,7 @@ async function bootstrap() {
   for(const [id,v] of Object.entries(maxImports))if(v?.state==='sent')delete maxImports[id];
   authorUpdates=await jsonRead('author-updates.json',{});if(!authorUpdates||typeof authorUpdates!=='object'||Array.isArray(authorUpdates))authorUpdates={};
   bookmarks=await jsonRead('bookmarks.json',[]);if(!Array.isArray(bookmarks))bookmarks=[];
-  for(const w of bookmarks){w.selected=false;w.files||=[];w.rules||=[];}
+  bookmarks=bookmarks.filter(w=>w&&typeof w==='object');for(const w of bookmarks){w.selected=false;if(!Array.isArray(w.files))w.files=[];if(!Array.isArray(w.rules))w.rules=[];}
   const verificationTarget=process.argv.includes('--verify-download')?state.works.find(w=>w.selected):null;
   for (const w of state.works) { w.selected = false; w.files ||= []; for (const f of w.files) if (f.status !== '완료') f.status = '대기'; if (!['완료','조회 실패'].includes(w.status)) w.status='대기'; }
   ses = session.fromPartition('aplaybox-private');
@@ -341,31 +341,66 @@ async function bootstrap() {
   }
   // Startup script install needs the user's OK once; later calls only refresh an outdated copy.
   // Blender MMD Tools (src/mmdtools.js): checked before an import while no Blender is verified in ImportMMD.ini,
-  // and from the settings dialog (force). A usable Blender is written to the INI cache that ImportMMD.ms reads.
-  // Returns false only when the user cancels; when no Blender is found the import goes on and ImportMMD.ms reports it.
+  // and from the settings dialog (force). Every Blender candidate is probed in order (only the custom path in BlenderMode 2);
+  // the first usable one is written to the INI cache that ImportMMD.ms reads. When none is usable, installing is offered on
+  // the newest Blender 4.2+ that lacks MMD Tools (or could not enable it); older Blender only gets a notice.
+  // Returns canceled only when the user cancels; otherwise the import goes on and ImportMMD.ms reports what is missing.
   const MT=require('./mmdtools');let mmdBusy=null;
+  const mmdVersion=info=>/^Blender (.*?) \/ /.exec(String(info||''))?.[1]||'';
+  async function checkMmdTools(force){
+    const ini=MB.readIni();
+    if(!force&&ini.BlenderVerified&&ini.BlenderVerified===ini.BlenderPath&&fsSync.existsSync(ini.BlenderPath))return {ok:true,cached:true,path:ini.BlenderPath,version:mmdVersion(ini.BlenderInfo),info:ini.BlenderInfo||''};
+    const custom=Number(ini.BlenderMode)===2;
+    const list=MT.candidates({ini,extra:custom?[]:await MT.registryDirs()});
+    if(!list.length)return {ok:false,path:custom?ini.BlenderPath||'':'',version:'',info:custom?'지정한 blender.exe가 없습니다: '+(ini.BlenderPath||''):'설치된 Blender를 찾지 못했습니다.'};
+    // The user may change the Blender settings while this runs; the cache is written only when they are still the same.
+    const save=r=>{
+      const now=MB.readIni();
+      if(String(now.BlenderMode??'')!==String(ini.BlenderMode??'')||String(now.BlenderPath??'')!==String(ini.BlenderPath??'')){log('Blender 설정이 확인 중에 바뀌어 확인 결과를 기록하지 않았습니다: '+r.path);return;}
+      const info='Blender '+r.version+' / '+r.info;
+      try{MB.writeIni(custom?{BlenderVerified:r.path,BlenderInfo:info}:{BlenderPath:r.path,BlenderVerified:r.path,BlenderInfo:info});}catch(e){log('ImportMMD.ini에 Blender 확인 결과를 쓰지 못했습니다: '+cleanError(e));}
+    };
+    log('Blender MMD Tools 확인 중 (Blender '+list.length+'개)');
+    const results=[];
+    for(const exe of list){
+      const r={...await MT.probe(exe),path:exe};results.push(r);
+      log('Blender 확인: '+exe+(r.version?' (Blender '+r.version+')':'')+' · '+(r.ok?'사용 가능':r.info));
+      if(r.ok){save(r);return r;}
+    }
+    const offerable=results.filter(r=>MT.missingTools(r)||MT.brokenTools(r));
+    const target=offerable.find(r=>MT.supported(MT.parseVersion(r.version)));
+    if(!target){
+      const old=offerable[0];
+      if(!old){const r=results[0];return {ok:false,path:r.path,version:r.version||'',info:r.info};}
+      const answer=await askRenderer({title:'Blender MMD Tools',message:'Blender '+(old.version||'(버전 확인 불가)')+'은(는) MMD Tools 자동 설치를 지원하지 않습니다.',
+        detail:'Blender 4.2 이상을 쓰거나 MMD Tools를 직접 설치해 주세요.\n'+MT.PAGE+'\n\nBlender: '+old.path,buttons:['설치하지 않고 계속']});
+      const r={ok:false,path:old.path,version:old.version||'',info:old.info};
+      return answer===0?{...r,skipped:true}:{...r,canceled:true};
+    }
+    const exe=target.path,version=target.version||'';
+    const message=MT.brokenTools(target)?'Blender '+version+'에서 MMD Tools(또는 Cats)를 켜지 못했습니다. 공식 MMD Tools를 설치할까요?':'Blender '+version+'에 MMD Tools가 없습니다. 설치할까요?';
+    const answer=await askRenderer({title:'Blender MMD Tools 설치',message,
+      detail:'PMX를 FBX로 바꾸려면 Blender의 MMD Tools 애드온이 필요합니다. Blender 공식 확장 사이트(extensions.blender.org)에서 이 Blender 버전에 맞는 MMD Tools를 받아 SHA-256을 확인한 뒤 설치하고 켭니다.\nBlender가 켜져 있으면 끈 뒤에 설치하는 것이 안전합니다.\n\nBlender: '+exe,buttons:['설치','설치하지 않고 계속']});
+    if(answer===1)return {ok:false,path:exe,version,info:target.info,skipped:true};
+    if(answer!==0)return {ok:false,path:exe,version,info:target.info,canceled:true};
+    let r;
+    try{r=await MT.install(exe,{fetcher:(url,o)=>net.fetch(url,o),log,version:target.version});}
+    catch(e){
+      const info=String(e?.message||e);
+      log('Blender MMD Tools 설치 실패: '+info);
+      const next=await askRenderer({title:'MMD Tools 설치 실패',message:info,
+        detail:'MMD Tools 없이 임포트를 계속하면 PMX 변환이 실패할 수 있습니다. 인터넷 연결이나 회사 프록시를 확인한 뒤 설정 창의 MMD Tools 확인 / 설치로 다시 시도할 수 있습니다.',buttons:['설치하지 않고 계속']});
+      return next===0?{ok:false,failed:true,path:exe,version,info}:{ok:false,failed:true,path:exe,version,info,canceled:true};
+    }
+    log('Blender MMD Tools '+r.installed+' 설치 완료');
+    r={...r,path:exe};save(r);return r;
+  }
+  // Calls without force share a check already running; a forced check (settings button) waits for it and runs anew.
   async function ensureMmdTools({force=false}={}){
-    if(mmdBusy)return mmdBusy;
-    mmdBusy=(async()=>{
-      const ini=MB.readIni();
-      if(!force&&ini.BlenderVerified&&ini.BlenderVerified===ini.BlenderPath&&fsSync.existsSync(ini.BlenderPath))return {ok:true,cached:true,path:ini.BlenderPath,info:ini.BlenderInfo||''};
-      const exe=MT.candidates({ini,extra:await MT.registryDirs()})[0];
-      if(!exe)return {ok:false,path:'',info:'설치된 Blender를 찾지 못했습니다.'};
-      log('Blender MMD Tools 확인 중: '+exe);
-      let r=await MT.probe(exe);
-      if(!r.ok&&MT.missingTools(r)){
-        const answer=await askRenderer({title:'Blender MMD Tools 설치',message:'Blender '+(r.version||'')+'에 MMD Tools가 없습니다. 설치할까요?',
-          detail:'PMX를 FBX로 바꾸려면 Blender의 MMD Tools 애드온이 필요합니다. Blender 공식 확장 사이트(extensions.blender.org)에서 이 Blender 버전에 맞는 MMD Tools를 받아 SHA-256을 확인한 뒤 설치하고 켭니다.\nBlender가 켜져 있으면 끈 뒤에 설치하는 것이 안전합니다.\n\nBlender: '+exe,buttons:['설치','설치하지 않고 계속']});
-        if(answer===1)return {ok:false,path:exe,info:r.info,skipped:true};
-        if(answer!==0)return {ok:false,path:exe,info:r.info,canceled:true};
-        r=await MT.install(exe,{fetcher:(url,o)=>net.fetch(url,o),log,version:r.version});
-        log('Blender MMD Tools '+r.installed+' 설치 완료');
-      }
-      if(r.ok&&Number(ini.BlenderMode)!==2)MB.writeIni({BlenderPath:exe,BlenderVerified:exe,BlenderInfo:'Blender '+r.version+' / '+r.info});
-      else if(r.ok)MB.writeIni({BlenderVerified:exe,BlenderInfo:'Blender '+r.version+' / '+r.info});
-      return {...r,path:exe};
-    })();
-    try{return await mmdBusy;}finally{mmdBusy=null;}
+    if(!force&&mmdBusy)return mmdBusy;
+    while(mmdBusy)await mmdBusy.catch(()=>{});
+    const p=checkMmdTools(force);mmdBusy=p;
+    try{return await p;}finally{if(mmdBusy===p)mmdBusy=null;}
   }
   handle('mmdTools',async()=>{const r=await ensureMmdTools({force:true});return {...r,config:await MB.configView(config.maxExe)};});
   async function ensureBridge(){

@@ -25,12 +25,22 @@ test('candidates: custom path only in mode 2, otherwise newest folder first', ()
   assert.deepEqual(r.map(f => path.basename(path.dirname(f))), ['Blender 4.5', 'Blender 4.2', 'Blender 3.6']);
 });
 
-test('parseProbe / missingTools', () => {
+test('parseProbe / missingTools / brokenTools', () => {
   const ok = MT.parseProbe('OK\t4.2.3 LTS\tbpy.ops.mmd_tools.import_model\n');
   assert.deepEqual(ok, { ok: true, version: '4.2.3 LTS', info: 'bpy.ops.mmd_tools.import_model' });
+  assert.equal(MT.missingTools(ok), false);
+  assert.equal(MT.brokenTools(ok), false);
   const miss = MT.parseProbe('FAIL\t4.2.3\tmmd_tools 또는 Cats 애드온이 설치되어 있지 않음');
   assert.equal(MT.missingTools(miss), true);
-  assert.equal(MT.missingTools(MT.parseProbe('FAIL\t4.2\tFBX 익스포터(io_scene_fbx)를 사용할 수 없음')), false);
+  assert.equal(MT.brokenTools(miss), false);
+  const broken = MT.parseProbe('FAIL\t4.2.3\tmmd_tools 임포트 오퍼레이터 없음 (활성화 시도: bl_ext.user_default.mmd_tools: error)');
+  assert.equal(MT.missingTools(broken), false);
+  assert.equal(MT.brokenTools(broken), true);
+  const fbx = MT.parseProbe('FAIL\t4.2\tFBX 익스포터(io_scene_fbx)를 사용할 수 없음');
+  assert.equal(MT.missingTools(fbx), false);
+  assert.equal(MT.brokenTools(fbx), false);
+  assert.equal(MT.missingTools(null), false);
+  assert.equal(MT.brokenTools(null), false);
   assert.equal(MT.parseProbe('garbage'), null);
 });
 
@@ -62,6 +72,12 @@ test('download verifies size and SHA-256', async () => {
   assert.equal(require('node:fs').readFileSync(file, 'utf8'), 'mmd-tools!');
   await assert.rejects(MT.download({ version: '1', url: 'u', sha256: SHA, size: body.length }, dir, { fetcher }), /SHA-256/);
   await assert.rejects(MT.download({ version: '1', url: 'u', sha256, size: 3 }, dir, { fetcher }), /크기/);
+  let read = false;
+  const huge = async () => ({ ok: true, headers: { get: n => n === 'content-length' ? String(60 * 1024 * 1024) : null }, arrayBuffer: async () => { read = true; return body; } });
+  await assert.rejects(MT.download({ version: '1', url: 'u', sha256, size: 0 }, dir, { fetcher: huge }), /크기/);
+  assert.equal(read, false);
+  const sized = async () => ({ ok: true, headers: { get: () => String(body.length) }, arrayBuffer: async () => body });
+  assert.ok(await MT.download({ version: '4.5.14', url: 'u', sha256, size: body.length }, dir, { fetcher: sized }));
   require('node:fs').rmSync(dir, { recursive: true, force: true });
 });
 
