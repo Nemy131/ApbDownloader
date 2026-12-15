@@ -1,6 +1,6 @@
 'use strict';
 const TITLE_BAR=34; // 테마 색 타이틀 바 높이(px). ui/readability.css의 --titlebar-h, browser.js와 같은 값
-const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, safeStorage, Notification, net } = require('electron');
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
@@ -340,6 +340,34 @@ async function bootstrap() {
     return response>=0&&response<list.length?saveMaxExe(list[response].exe):null;
   }
   // Startup script install needs the user's OK once; later calls only refresh an outdated copy.
+  // Blender MMD Tools (src/mmdtools.js): checked before an import while no Blender is verified in ImportMMD.ini,
+  // and from the settings dialog (force). A usable Blender is written to the INI cache that ImportMMD.ms reads.
+  // Returns false only when the user cancels; when no Blender is found the import goes on and ImportMMD.ms reports it.
+  const MT=require('./mmdtools');let mmdBusy=null;
+  async function ensureMmdTools({force=false}={}){
+    if(mmdBusy)return mmdBusy;
+    mmdBusy=(async()=>{
+      const ini=MB.readIni();
+      if(!force&&ini.BlenderVerified&&ini.BlenderVerified===ini.BlenderPath&&fsSync.existsSync(ini.BlenderPath))return {ok:true,cached:true,path:ini.BlenderPath,info:ini.BlenderInfo||''};
+      const exe=MT.candidates({ini,extra:await MT.registryDirs()})[0];
+      if(!exe)return {ok:false,path:'',info:'설치된 Blender를 찾지 못했습니다.'};
+      log('Blender MMD Tools 확인 중: '+exe);
+      let r=await MT.probe(exe);
+      if(!r.ok&&MT.missingTools(r)){
+        const answer=await askRenderer({title:'Blender MMD Tools 설치',message:'Blender '+(r.version||'')+'에 MMD Tools가 없습니다. 설치할까요?',
+          detail:'PMX를 FBX로 바꾸려면 Blender의 MMD Tools 애드온이 필요합니다. Blender 공식 확장 사이트(extensions.blender.org)에서 이 Blender 버전에 맞는 MMD Tools를 받아 SHA-256을 확인한 뒤 설치하고 켭니다.\nBlender가 켜져 있으면 끈 뒤에 설치하는 것이 안전합니다.\n\nBlender: '+exe,buttons:['설치','설치하지 않고 계속']});
+        if(answer===1)return {ok:false,path:exe,info:r.info,skipped:true};
+        if(answer!==0)return {ok:false,path:exe,info:r.info,canceled:true};
+        r=await MT.install(exe,{fetcher:(url,o)=>net.fetch(url,o),log,version:r.version});
+        log('Blender MMD Tools '+r.installed+' 설치 완료');
+      }
+      if(r.ok&&Number(ini.BlenderMode)!==2)MB.writeIni({BlenderPath:exe,BlenderVerified:exe,BlenderInfo:'Blender '+r.version+' / '+r.info});
+      else if(r.ok)MB.writeIni({BlenderVerified:exe,BlenderInfo:'Blender '+r.version+' / '+r.info});
+      return {...r,path:exe};
+    })();
+    try{return await mmdBusy;}finally{mmdBusy=null;}
+  }
+  handle('mmdTools',async()=>{const r=await ensureMmdTools({force:true});return {...r,config:await MB.configView(config.maxExe)};});
   async function ensureBridge(){
     const st=MB.installState();
     if(!st.length)return true;
@@ -397,6 +425,7 @@ async function bootstrap() {
   handle('maxImport',async(ids,request={})=>{
     const {files,owners}=maxFiles(ids);
     if(!await ensureBridge())return {canceled:true};
+    if((await ensureMmdTools()).canceled)return {canceled:true};
     // Options chosen in the import dialog go to ImportMMD.ini; the importer re-reads it when it takes the request.
     if(request&&request.options)MB.writeIni(MB.optionsToIni(request.options));
     // Remember which post each file belongs to; ImportMMD.ms reports every file's result into max-bridge\results.

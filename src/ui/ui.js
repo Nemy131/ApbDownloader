@@ -616,6 +616,14 @@ for(const engine of Object.keys(LLM))$(engine+'Logout').onclick=async()=>{
   finally{b.disabled=false;}
 };
 $('translateFileNames').onchange=async()=>{const r=await window.aplay.call('fileNameTranslation',$('translateFileNames').checked);if(!r.ok){toast(r.error);$('translateFileNames').checked=!$('translateFileNames').checked;}};
+// Blender MMD Tools 확인 / 설치 (없으면 main이 설치 여부를 묻고 extensions.blender.org에서 받아 설치)
+$('maxMmdTools').onclick=async()=>{
+  const b=$('maxMmdTools');b.disabled=true;$('maxMmdState').textContent='Blender 확인 중… (최대 몇 분 걸릴 수 있습니다)';
+  try{const r=await window.aplay.call('mmdTools');
+   if(!r.ok){$('maxMmdState').textContent=r.error;return;}const v=r.value;if(v.config)renderMaxConfig(v.config);
+   $('maxMmdState').textContent=v.ok?(v.installed?'MMD Tools '+v.installed+' 설치 완료 · ':'사용 가능 · ')+'Blender '+v.version+' ('+v.path+')':v.skipped||v.canceled?'설치하지 않음 · '+v.info:v.info;
+  }finally{b.disabled=false;}
+};
 $('maxReinstall').onclick=async()=>{
   const b=$('maxReinstall');b.disabled=true;
   try{
